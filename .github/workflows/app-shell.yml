@@ -73,6 +73,8 @@ jobs:
       - run: npm run tauri --prefix shell -- icon ../public/app/acofork-icon.png
       - run: cargo test --manifest-path shell/src-tauri/Cargo.toml
       - run: npm run tauri --prefix shell -- build --bundles nsis
+      - name: Build smoke-enabled Windows binary for runtime verification
+        run: npm run tauri --prefix shell -- build --no-bundle --features smoke
       - name: Launch WebView and verify native HTTP bridge
         shell: pwsh
         run: |

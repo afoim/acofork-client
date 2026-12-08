@@ -16,13 +16,18 @@ on:
         description: 'Publish existing installer artifacts from this run (manual device testing)'
         required: false
         type: string
+      source_ref:
+        description: 'Branch, tag, or commit SHA in afoim/af_preact_spa to build (non-main refs cannot publish to stable)'
+        required: false
+        default: 'main'
+        type: string
 permissions:
   contents: read
   actions: read
 env:
   APP_BUILD_OFFSET: '1000'
 concurrency:
-  group: app-shell-${{ github.ref }}
+  group: app-shell-${{ github.ref }}-${{ inputs.source_ref || 'main' }}
   cancel-in-progress: false
 jobs:
   frontend:
@@ -33,7 +38,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: afoim/af_preact_spa
-          ref: main
+          ref: ${{ inputs.source_ref || 'main' }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           persist-credentials: false
       - name: Set monotonic native build number
@@ -58,7 +63,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: afoim/af_preact_spa
-          ref: main
+          ref: ${{ inputs.source_ref || 'main' }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           persist-credentials: false
       - name: Set monotonic native build number
@@ -109,7 +114,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: afoim/af_preact_spa
-          ref: main
+          ref: ${{ inputs.source_ref || 'main' }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           persist-credentials: false
       - name: Set monotonic native build number
@@ -193,7 +198,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: afoim/af_preact_spa
-          ref: main
+          ref: ${{ inputs.source_ref || 'main' }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           persist-credentials: false
       - name: Set monotonic native build number
@@ -236,7 +241,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: afoim/af_preact_spa
-          ref: main
+          ref: ${{ inputs.source_ref || 'main' }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           persist-credentials: false
       - name: Set monotonic native build number
@@ -264,7 +269,7 @@ jobs:
           retention-days: 14
   release:
     needs: [windows, android, desktop, ios]
-    if: always() && inputs.publish == true && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.repository == 'afoim/acofork-client' && (inputs.publish_run != '' || (needs.windows.result == 'success' && needs.android.result == 'success' && needs.desktop.result == 'success' && needs.ios.result == 'success'))
+    if: always() && inputs.publish == true && (inputs.source_ref == '' || inputs.source_ref == 'main') && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.repository == 'afoim/acofork-client' && (inputs.publish_run != '' || (needs.windows.result == 'success' && needs.android.result == 'success' && needs.desktop.result == 'success' && needs.ios.result == 'success'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout private client source

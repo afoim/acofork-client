@@ -4,78 +4,114 @@ on:
   workflow_dispatch:
     inputs:
       verify_android:
-        description: 'Run optional Android emulator verification before publishing'
+        description: "Run optional Android emulator verification before publishing"
         required: false
-        default: false
+        default: true
         type: boolean
       publish:
-        description: 'Publish verified signed installers to the stable channel'
+        description: "Publish verified signed installers to the stable channel"
         type: boolean
         default: false
       publish_run:
-        description: 'Publish existing installer artifacts from this run (manual device testing)'
+        description: "Publish existing installer artifacts from this run (manual device testing)"
         required: false
-        type: string
-      source_ref:
-        description: 'Branch, tag, or commit SHA in afoim/af_preact_spa to build (non-main refs cannot publish to stable)'
-        required: false
-        default: 'main'
         type: string
 permissions:
   contents: read
   actions: read
 env:
-  APP_BUILD_OFFSET: '1000'
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
 concurrency:
-  group: app-shell-${{ github.ref }}-${{ inputs.source_ref || 'main' }}
+  group: app-shell-stable
   cancel-in-progress: false
 jobs:
+  source:
+    if: github.ref == 'refs/heads/main' && github.repository == 'afoim/acofork-client'
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - id: source
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
+        run: |
+          sha=$(gh api repos/afoim/af_shadcn/commits/main --jq .sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
   frontend:
+    needs: source
     if: inputs.publish_run == ''
     runs-on: ubuntu-latest
     steps:
       - name: Checkout private client source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: afoim/af_preact_spa
-          ref: ${{ inputs.source_ref || 'main' }}
+          repository: afoim/af_shadcn
+          ref: ${{ needs.source.outputs.sha }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           persist-credentials: false
       - name: Set monotonic native build number
         shell: bash
         run: echo "APP_BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with: { node-version: '24', cache: npm }
-      - run: npm ci
-      - run: node --test tests/shell/*.test.mjs
-      - run: node --test tests/business-api-origins.test.mjs tests/media-url-security.test.mjs tests/media-token-race.test.mjs
-      - run: node scripts/shell/check-types.mjs
-      - run: node scripts/shell/build-frontend.mjs
+        with: { node-version: "24", cache: npm }
+      - run: npm ci --registry=https://registry.npmjs.org --replace-registry-host=always
+      - name: Build and validate the private frontend
         env:
-          RESOURCE_VERSION: ci-${{ github.run_number }}-${{ github.run_attempt }}
+          AF_RELEASE_SHA: ${{ needs.source.outputs.sha }}
+          VITE_SITE_TARGET: "2x"
+          VITE_COMPLIANCE_MODE: "false"
+        run: |
+          npm run check
+          stage=$(node scripts/stage-app.mjs | jq -er .shell)
+          mkdir shell
+          cp -r "$stage/bundle" shell/bundle
+          test -z "$(find shell/bundle -name '*.map' -print -quit)"
+          echo "$AF_RELEASE_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" > source-receipt.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          {
+            name: source-receipt,
+            path: source-receipt.txt,
+            overwrite: true,
+            retention-days: 14,
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with: { name: app-frontend, path: shell/bundle, retention-days: 14, overwrite: true }
+        with:
+          {
+            name: app-frontend,
+            path: shell/bundle,
+            retention-days: 14,
+            overwrite: true,
+          }
   windows:
-    needs: frontend
+    needs: [source, frontend]
     runs-on: windows-latest
     steps:
       - name: Checkout private client source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: afoim/af_preact_spa
-          ref: ${{ inputs.source_ref || 'main' }}
+          repository: afoim/af_shadcn
+          ref: ${{ needs.source.outputs.sha }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           persist-credentials: false
       - name: Set monotonic native build number
         shell: bash
         run: echo "APP_BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with: { node-version: '24' }
+        with: { node-version: "24" }
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: app-frontend, path: shell/bundle }
-      - run: npm ci --prefix shell
-      - run: npm run tauri --prefix shell -- icon ../public/app/acofork-icon.png
+      - name: Assemble pinned native workspace
+        shell: bash
+        run: |
+          cp -R vendor/af-native/shell/. shell/
+          mkdir -p tests/shell/fixtures
+          cp vendor/af-native/tests/shell/fixtures/cnb-envelope.json tests/shell/fixtures/
+          npm ci --prefix shell --registry=https://registry.npmjs.org --replace-registry-host=always
+      - run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
       - run: cargo test --manifest-path shell/src-tauri/Cargo.toml
       - run: npm run tauri --prefix shell -- build --bundles nsis
       - name: Build smoke-enabled Windows binary for runtime verification
@@ -98,7 +134,14 @@ jobs:
           Get-Content smoke-report.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: Windows-runtime-report, path: smoke-report.json, if-no-files-found: warn, overwrite: true, retention-days: 7 }
+        with:
+          {
+            name: Windows-runtime-report,
+            path: smoke-report.json,
+            if-no-files-found: warn,
+            overwrite: true,
+            retention-days: 7,
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: AcoFork-Windows
@@ -107,35 +150,46 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   android:
-    needs: frontend
+    needs: [source, frontend]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout private client source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: afoim/af_preact_spa
-          ref: ${{ inputs.source_ref || 'main' }}
+          repository: afoim/af_shadcn
+          ref: ${{ needs.source.outputs.sha }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           persist-credentials: false
       - name: Set monotonic native build number
         shell: bash
         run: echo "APP_BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with: { node-version: '24' }
+        with: { node-version: "24" }
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        with: { distribution: temurin, java-version: '17' }
+        with: { distribution: temurin, java-version: "17" }
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
-        with: { packages: 'platform-tools' }
+        with: { packages: "platform-tools" }
+      - name: Free space on hosted runner
+        if: runner.environment == 'github-hosted'
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL
       - run: sdkmanager 'ndk;27.2.12479018'
       - run: echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with: { targets: 'aarch64-linux-android,x86_64-linux-android' }
+        with: { targets: "aarch64-linux-android,x86_64-linux-android" }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: app-frontend, path: shell/bundle }
-      - run: npm ci --prefix shell
+      - name: Assemble pinned native workspace
+        shell: bash
+        run: |
+          cp -R vendor/af-native/shell/. shell/
+          mkdir -p tests/shell/fixtures
+          cp vendor/af-native/tests/shell/fixtures/cnb-envelope.json tests/shell/fixtures/
+          npm ci --prefix shell --registry=https://registry.npmjs.org --replace-registry-host=always
       - run: npm run tauri --prefix shell -- android init --ci
-      - run: npm run tauri --prefix shell -- icon ../public/app/acofork-icon.png
-      - run: node scripts/shell/configure-android.mjs
+      - run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
+      - run: |
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          node vendor/af-native/scripts/shell/configure-android.mjs
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.APP_ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.APP_ANDROID_KEYSTORE_PASSWORD }}
@@ -147,6 +201,12 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.APP_ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.APP_ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.APP_ANDROID_KEY_PASSWORD }}
+      - name: Verify Android release signature
+        run: |
+          apk=$(find shell/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print -quit)
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/apksigner" verify "$apk"
+          test "$("$tools/aapt" dump badging "$apk" | sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p")" = "$((1000 + APP_BUILD_NUMBER))"
       - name: Scrub Android release keystore from runner disk
         if: always()
         shell: bash
@@ -164,6 +224,9 @@ jobs:
       - name: Build isolated Android emulator debug APK
         if: inputs.verify_android == true
         run: npm run tauri --prefix shell -- android build --apk --target x86_64 --debug --ci
+      - name: Free emulator disk space
+        if: inputs.verify_android == true
+        run: rm -rf shell/src-tauri/target "$HOME/.gradle/caches"
       - name: Enable emulator acceleration
         if: inputs.verify_android == true
         run: |
@@ -180,32 +243,49 @@ jobs:
           profile: pixel_2
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: node scripts/shell/android-runtime-smoke.mjs
+          script: node vendor/af-native/scripts/shell/android-runtime-smoke.mjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: Android-runtime-report, path: artifacts/android-runtime, if-no-files-found: warn, overwrite: true, retention-days: 7 }
+        with:
+          {
+            name: Android-runtime-report,
+            path: artifacts/android-runtime,
+            if-no-files-found: warn,
+            overwrite: true,
+            retention-days: 7,
+          }
   desktop:
-    needs: frontend
+    needs: [source, frontend]
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, bundles: 'deb,appimage', name: Linux-x64 }
-          - { os: macos-latest, target: universal-apple-darwin, bundles: dmg, name: macOS-universal }
+          - {
+              os: ubuntu-22.04,
+              target: x86_64-unknown-linux-gnu,
+              bundles: "deb,appimage",
+              name: Linux-x64,
+            }
+          - {
+              os: macos-latest,
+              target: universal-apple-darwin,
+              bundles: dmg,
+              name: macOS-universal,
+            }
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout private client source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: afoim/af_preact_spa
-          ref: ${{ inputs.source_ref || 'main' }}
+          repository: afoim/af_shadcn
+          ref: ${{ needs.source.outputs.sha }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           persist-credentials: false
       - name: Set monotonic native build number
         shell: bash
         run: echo "APP_BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with: { node-version: '24' }
+        with: { node-version: "24" }
       - name: Linux WebView dependencies
         if: runner.os == 'Linux'
         run: |
@@ -216,13 +296,19 @@ jobs:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: app-frontend, path: shell/bundle }
-      - run: npm ci --prefix shell
-      - run: npm run tauri --prefix shell -- icon ../public/app/acofork-icon.png
+      - name: Assemble pinned native workspace
+        shell: bash
+        run: |
+          cp -R vendor/af-native/shell/. shell/
+          mkdir -p tests/shell/fixtures
+          cp vendor/af-native/tests/shell/fixtures/cnb-envelope.json tests/shell/fixtures/
+          npm ci --prefix shell --registry=https://registry.npmjs.org --replace-registry-host=always
+      - run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
       - run: cargo test --manifest-path shell/src-tauri/Cargo.toml
       - run: npm run tauri --prefix shell -- build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --ci
         env:
-          APPLE_SIGNING_IDENTITY: '-'
-          NO_STRIP: 'true'
+          APPLE_SIGNING_IDENTITY: "-"
+          NO_STRIP: "true"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: AcoFork-${{ matrix.name }}
@@ -234,32 +320,38 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   ios:
-    needs: frontend
+    needs: [source, frontend]
     runs-on: macos-latest
     steps:
       - name: Checkout private client source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: afoim/af_preact_spa
-          ref: ${{ inputs.source_ref || 'main' }}
+          repository: afoim/af_shadcn
+          ref: ${{ needs.source.outputs.sha }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           persist-credentials: false
       - name: Set monotonic native build number
         shell: bash
         run: echo "APP_BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with: { node-version: '24' }
+        with: { node-version: "24" }
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { targets: aarch64-apple-ios }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: app-frontend, path: shell/bundle }
-      - run: npm ci --prefix shell
+      - name: Assemble pinned native workspace
+        shell: bash
+        run: |
+          cp -R vendor/af-native/shell/. shell/
+          mkdir -p tests/shell/fixtures
+          cp vendor/af-native/tests/shell/fixtures/cnb-envelope.json tests/shell/fixtures/
+          npm ci --prefix shell --registry=https://registry.npmjs.org --replace-registry-host=always
       - run: npm run tauri --prefix shell -- ios init --ci
-      - run: npm run tauri --prefix shell -- icon ../public/app/acofork-icon.png
+      - run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
       - run: npm run tauri --prefix shell -- ios build --target aarch64 --ci --no-sign --build-number ${{ env.APP_BUILD_NUMBER }}
       - name: Verify unsigned device IPA
         run: |
-          python3 scripts/shell/verify-ipa.py shell/src-tauri/gen/apple/build
+          python3 vendor/af-native/scripts/shell/verify-ipa.py shell/src-tauri/gen/apple/build
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: AcoFork-iOS-arm64-unsigned
@@ -268,17 +360,22 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   release:
-    needs: [windows, android, desktop, ios]
-    if: always() && inputs.publish == true && (inputs.source_ref == '' || inputs.source_ref == 'main') && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.repository == 'afoim/acofork-client' && (inputs.publish_run != '' || (needs.windows.result == 'success' && needs.android.result == 'success' && needs.desktop.result == 'success' && needs.ios.result == 'success'))
+    needs: [source, windows, android, desktop, ios]
+    if: always() && inputs.publish == true && needs.source.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.repository == 'afoim/acofork-client' && (inputs.publish_run != '' || (needs.windows.result == 'success' && needs.android.result == 'success' && needs.desktop.result == 'success' && needs.ios.result == 'success'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout private client source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: afoim/af_preact_spa
-          ref: main
+          repository: afoim/af_shadcn
+          ref: ${{ needs.source.outputs.sha }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: source-receipt
+          run-id: ${{ inputs.publish_run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Preserve the verified artifact build identity
         shell: bash
         env:
@@ -294,13 +391,15 @@ jobs:
             number=$(jq -r .run_number "$RUNNER_TEMP/source-run.json")
             attempt=$(jq -r .run_attempt "$RUNNER_TEMP/source-run.json")
           fi
+          test "$(cat source-receipt.txt)" = "$(git rev-parse HEAD):${PUBLISH_RUN:-$GITHUB_RUN_ID}:$attempt"
+          cp -R vendor/af-native/shell shell
           echo "APP_BUILD_NUMBER=$((1000 + number))" >> "$GITHUB_ENV"
           echo "APP_BUILD_ATTEMPT=$attempt" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with: { node-version: '24' }
+        with: { node-version: "24" }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: 'AcoFork-*'
+          pattern: "AcoFork-*"
           path: packages
           run-id: ${{ inputs.publish_run || github.run_id }}
           github-token: ${{ github.token }}
@@ -311,7 +410,7 @@ jobs:
           cd release
           sha256sum * > SHA256SUMS.txt
       - name: Publish public CNB installers and verify anonymous downloads
-        run: node scripts/shell/publish-installers.mjs release
+        run: node vendor/af-native/scripts/shell/publish-installers.mjs release
         env:
           CNB_RELEASE_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN }}
           RESOURCE_SIGNING_PRIVATE_KEY: ${{ secrets.RESOURCE_SIGNING_PRIVATE_KEY }}

@@ -35,12 +35,8 @@ jobs:
       - id: source
         env:
           GH_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
-          PUBLISH_RUN: ${{ inputs.publish_run }}
         run: |
           sha=$(gh api repos/afoim/af_preact_spa/commits/main --jq .sha)
-          if [[ "$PUBLISH_RUN" == "50237473202" ]]; then
-            sha=9391de17e250d664d1f471e9e6a266fd5235e1ec
-          fi
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
   frontend:
@@ -388,29 +384,13 @@ jobs:
           if [ -n "$PUBLISH_RUN" ]; then
             [[ "$PUBLISH_RUN" =~ ^[0-9]+$ ]] || exit 1
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PUBLISH_RUN" > "$RUNNER_TEMP/source-run.json"
-            jq -e --arg repo "$GITHUB_REPOSITORY" '.head_branch == "main" and .path == ".github/workflows/app-shell.yml" and .head_repository.full_name == $repo and
-              (.conclusion == "success" or
-                (.id == 50237473202 and .run_number == 30 and .run_attempt == 1 and .event == "workflow_dispatch" and .conclusion == "failure" and .head_sha == "17134a8e3b55d855270c77832c5d424e6002c83b"))
-            ' "$RUNNER_TEMP/source-run.json" > /dev/null
+            jq -e --arg repo "$GITHUB_REPOSITORY" '.conclusion == "success" and .head_branch == "main" and .path == ".github/workflows/app-shell.yml" and .head_repository.full_name == $repo' "$RUNNER_TEMP/source-run.json" > /dev/null
             number=$(jq -r .run_number "$RUNNER_TEMP/source-run.json")
             attempt=$(jq -r .run_attempt "$RUNNER_TEMP/source-run.json")
           fi
           test "$(cat source-receipt.txt)" = "$(git rev-parse HEAD):${PUBLISH_RUN:-$GITHUB_RUN_ID}:$attempt"
           echo "APP_BUILD_NUMBER=$((1000 + number))" >> "$GITHUB_ENV"
           echo "APP_BUILD_ATTEMPT=$attempt" >> "$GITHUB_ENV"
-      - name: Load reviewed draft-resume publisher for build 1030
-        if: inputs.publish_run == '50237473202'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: afoim/af_preact_spa
-          ref: 1727ef7883d50e7cabae9931c4d14087efb142c8
-          token: ${{ secrets.SOURCE_READ_TOKEN }}
-          persist-credentials: false
-          path: publisher
-          sparse-checkout: scripts/shell
-      - name: Use retry-capable transport with original signing configuration
-        if: inputs.publish_run == '50237473202'
-        run: cp publisher/scripts/shell/publish-installers.mjs scripts/shell/
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: "24" }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4

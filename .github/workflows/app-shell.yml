@@ -65,7 +65,10 @@ jobs:
         run: |
           npm run check
           stage=$(node scripts/stage-app.mjs | jq -er .shell)
-          mkdir shell
+          test -s "$stage/bundle/index.html"
+          test -s "$stage/bundle/shell-release.json"
+          test ! -e shell/bundle
+          mkdir -p shell
           cp -r "$stage/bundle" shell/bundle
           test -z "$(find shell/bundle -name '*.map' -print -quit)"
           echo "$AF_RELEASE_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" > source-receipt.txt

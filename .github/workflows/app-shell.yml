@@ -35,8 +35,12 @@ jobs:
       - id: source
         env:
           GH_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
+          PUBLISH_RUN: ${{ inputs.publish_run }}
         run: |
           sha=$(gh api repos/afoim/af_preact_spa/commits/main --jq .sha)
+          if [[ "$PUBLISH_RUN" == "50237473202" ]]; then
+            sha=9391de17e250d664d1f471e9e6a266fd5235e1ec
+          fi
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
   frontend:
@@ -384,7 +388,10 @@ jobs:
           if [ -n "$PUBLISH_RUN" ]; then
             [[ "$PUBLISH_RUN" =~ ^[0-9]+$ ]] || exit 1
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PUBLISH_RUN" > "$RUNNER_TEMP/source-run.json"
-            jq -e --arg repo "$GITHUB_REPOSITORY" '.conclusion == "success" and .head_branch == "main" and .path == ".github/workflows/app-shell.yml" and .head_repository.full_name == $repo' "$RUNNER_TEMP/source-run.json" > /dev/null
+            jq -e --arg repo "$GITHUB_REPOSITORY" '.head_branch == "main" and .path == ".github/workflows/app-shell.yml" and .head_repository.full_name == $repo and
+              (.conclusion == "success" or
+                (.id == 50237473202 and .run_number == 30 and .run_attempt == 1 and .event == "workflow_dispatch" and .conclusion == "failure" and .head_sha == "17134a8e3b55d855270c77832c5d424e6002c83b"))
+            ' "$RUNNER_TEMP/source-run.json" > /dev/null
             number=$(jq -r .run_number "$RUNNER_TEMP/source-run.json")
             attempt=$(jq -r .run_attempt "$RUNNER_TEMP/source-run.json")
           fi

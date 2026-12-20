@@ -343,8 +343,9 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('shell/src-tauri/Cargo.lock', 'shell/package-lock.json') }}
+          key: gradle-v2-${{ runner.os }}-${{ hashFiles('shell/src-tauri/Cargo.lock', 'shell/package-lock.json') }}
           restore-keys: |
+            gradle-v2-${{ runner.os }}-
             gradle-${{ runner.os }}-
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { targets: "aarch64-linux-android" }
@@ -391,6 +392,13 @@ jobs:
         shell: bash
         run: |
           mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/gradle.properties <<'EOF'
+          org.gradle.parallel=true
+          org.gradle.caching=true
+          org.gradle.configuration-cache=true
+          org.gradle.vfs.watch=false
+          org.gradle.jvmargs=-Xmx4g -XX:+UseParallelGC -Dfile.encoding=UTF-8
+          EOF
           cat > ~/.gradle/init.d/af-skip-dup-rust.gradle <<'EOF'
           gradle.projectsEvaluated {
             if (System.getenv("AF_SKIP_DUP_RUST_BUILD") == "1") {
@@ -479,8 +487,9 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('shell/src-tauri/Cargo.lock', 'shell/package-lock.json') }}
+          key: gradle-v2-${{ runner.os }}-${{ hashFiles('shell/src-tauri/Cargo.lock', 'shell/package-lock.json') }}
           restore-keys: |
+            gradle-v2-${{ runner.os }}-
             gradle-${{ runner.os }}-
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { targets: "x86_64-linux-android" }
@@ -522,6 +531,13 @@ jobs:
         shell: bash
         run: |
           mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/gradle.properties <<'EOF'
+          org.gradle.parallel=true
+          org.gradle.caching=true
+          org.gradle.configuration-cache=true
+          org.gradle.vfs.watch=false
+          org.gradle.jvmargs=-Xmx4g -XX:+UseParallelGC -Dfile.encoding=UTF-8
+          EOF
           cat > ~/.gradle/init.d/af-skip-dup-rust.gradle <<'EOF'
           gradle.projectsEvaluated {
             if (System.getenv("AF_SKIP_DUP_RUST_BUILD") == "1") {

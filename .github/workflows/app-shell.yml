@@ -346,31 +346,44 @@ jobs:
         shell: bash
         run: |
           has_pt=false
-          has_ndk=false
+          ndk_path=""
           if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/platform-tools/adb" ]; then
             has_pt=true
           fi
-          if [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk/27.2.12479018" ]; then
-            has_ndk=true
+          if [ -n "${ANDROID_HOME:-}" ]; then
+            if [ -d "$ANDROID_HOME/ndk/27.2.12479018" ]; then
+              ndk_path="$ANDROID_HOME/ndk/27.2.12479018"
+            else
+              ndk_path=$(find "$ANDROID_HOME/ndk" -maxdepth 1 -mindepth 1 -type d -name '27.*' 2>/dev/null | sort -V | tail -1 || true)
+            fi
           fi
           echo "has_platform_tools=$has_pt" >> "$GITHUB_OUTPUT"
-          echo "has_ndk=$has_ndk" >> "$GITHUB_OUTPUT"
-          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>} has_pt=$has_pt has_ndk=$has_ndk"
-          ls -la "${ANDROID_HOME:-/nonexistent}/ndk" 2>/dev/null || true
+          echo "android_home=${ANDROID_HOME:-}" >> "$GITHUB_OUTPUT"
+          echo "ndk_path=$ndk_path" >> "$GITHUB_OUTPUT"
+          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>} has_pt=$has_pt ndk_path=${ndk_path:-<missing>}"
       - if: steps.android-env.outputs.has_platform_tools != 'true'
         uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with: { packages: "platform-tools" }
       - name: Cache Android NDK
         id: ndk-cache
-        if: steps.android-env.outputs.has_ndk != 'true'
+        if: steps.android-env.outputs.ndk_path == ''
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+          path: ${{ steps.android-env.outputs.android_home }}/ndk/27.2.12479018
           key: android-ndk-27.2.12479018-linux-x64
       - name: Install Android NDK
-        if: steps.android-env.outputs.has_ndk != 'true' && steps.ndk-cache.outputs.cache-hit != 'true'
-        run: sdkmanager 'ndk;27.2.12479018'
-      - run: echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+        if: steps.android-env.outputs.ndk_path == '' && steps.ndk-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;27.2.12479018'
+      - shell: bash
+        run: |
+          ndk="${{ steps.android-env.outputs.ndk_path }}"
+          if [ -z "$ndk" ]; then ndk="$ANDROID_HOME/ndk/27.2.12479018"; fi
+          echo "NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          echo "Using NDK=$ndk"
       - name: Cache Gradle
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -529,15 +542,21 @@ jobs:
         shell: bash
         run: |
           has_pt=false
-          has_ndk=false
+          ndk_path=""
           if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/platform-tools/adb" ]; then
             has_pt=true
           fi
-          if [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk/27.2.12479018" ]; then
-            has_ndk=true
+          if [ -n "${ANDROID_HOME:-}" ]; then
+            if [ -d "$ANDROID_HOME/ndk/27.2.12479018" ]; then
+              ndk_path="$ANDROID_HOME/ndk/27.2.12479018"
+            else
+              ndk_path=$(find "$ANDROID_HOME/ndk" -maxdepth 1 -mindepth 1 -type d -name '27.*' 2>/dev/null | sort -V | tail -1 || true)
+            fi
           fi
           echo "has_platform_tools=$has_pt" >> "$GITHUB_OUTPUT"
-          echo "has_ndk=$has_ndk" >> "$GITHUB_OUTPUT"
+          echo "android_home=${ANDROID_HOME:-}" >> "$GITHUB_OUTPUT"
+          echo "ndk_path=$ndk_path" >> "$GITHUB_OUTPUT"
+          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>} has_pt=$has_pt ndk_path=${ndk_path:-<missing>}"
       - if: steps.android-smoke-env.outputs.has_platform_tools != 'true'
         uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with: { packages: "platform-tools" }
@@ -551,15 +570,24 @@ jobs:
           fi
       - name: Cache Android NDK
         id: ndk-cache
-        if: steps.android-smoke-env.outputs.has_ndk != 'true'
+        if: steps.android-smoke-env.outputs.ndk_path == ''
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+          path: ${{ steps.android-smoke-env.outputs.android_home }}/ndk/27.2.12479018
           key: android-ndk-27.2.12479018-linux-x64
       - name: Install Android NDK
-        if: steps.android-smoke-env.outputs.has_ndk != 'true' && steps.ndk-cache.outputs.cache-hit != 'true'
-        run: sdkmanager 'ndk;27.2.12479018'
-      - run: echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+        if: steps.android-smoke-env.outputs.ndk_path == '' && steps.ndk-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;27.2.12479018'
+      - shell: bash
+        run: |
+          ndk="${{ steps.android-smoke-env.outputs.ndk_path }}"
+          if [ -z "$ndk" ]; then ndk="$ANDROID_HOME/ndk/27.2.12479018"; fi
+          echo "NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          echo "Using NDK=$ndk"
       - name: Cache Gradle
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -781,18 +809,94 @@ jobs:
           key: icons-v1-${{ hashFiles('public/original-icon-192.png') }}
       - if: steps.icons-cache-desktop.outputs.cache-hit != 'true'
         run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
-      - name: Inspect Linux AppImage tooling
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          ls -lh ~/.cache/tauri || true
-          which mksquashfs || true
-      - run: npm run tauri --prefix shell -- build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --ci
+      - name: Build desktop bundles
+        if: runner.os == 'macOS'
+        run: npm run tauri --prefix shell -- build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --ci
         env:
           APPLE_SIGNING_IDENTITY: "-"
           NO_STRIP: "true"
-          LDAI_COMP: "gzip"
-          LDAI_VERBOSE: "1"
+      - name: Compute Linux AppDir cache key
+        id: appdir-key
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sig=$( (dpkg-query -W -f='${Package}=${Version}\n' libwebkit2gtk-4.1-0 libgtk-3-0 libgstreamer1.0-0 librsvg2-2 libappindicator3-1 2>/dev/null || true; sha256sum shell/src-tauri/tauri.conf.json public/original-icon-192.png) | sort | sha256sum | awk '{print $1}' )
+          echo "key=linux-appdir-v1-$sig" >> "$GITHUB_OUTPUT"
+          echo "AppDir cache key: linux-appdir-v1-$sig"
+      - name: Cache Linux AppDir template
+        id: appdir-cache
+        if: runner.os == 'Linux'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/acofork-appdir
+          key: ${{ steps.appdir-key.outputs.key }}
+      - name: Build Linux deb and AppImage (cached AppDir + fast zstd-1 when warm)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          NO_STRIP: "true"
+        run: |
+          bundle_root="shell/src-tauri/target/${{ matrix.target }}/release/bundle"
+          appdir_cache="$HOME/.cache/acofork-appdir"
+          if [ "${{ steps.appdir-cache.outputs.cache-hit }}" = "true" ] && [ -d "$appdir_cache/AcoFork.AppDir" ] && [ -x "$appdir_cache/runtime-x86_64" ] && [ -s "$appdir_cache/bin-name.txt" ]; then
+            echo "=== FAST PATH: cached AppDir + mksquashfs zstd level 1 ==="
+            npm run tauri --prefix shell -- build --target ${{ matrix.target }} --bundles deb --ci
+            work_appdir="$RUNNER_TEMP/AcoFork.AppDir"
+            rm -rf "$work_appdir"
+            cp -a "$appdir_cache/AcoFork.AppDir" "$work_appdir"
+            bin_name=$(cat "$appdir_cache/bin-name.txt")
+            cp -f "shell/src-tauri/target/${{ matrix.target }}/release/acofork-shell" "$work_appdir/usr/bin/$bin_name"
+            chmod +x "$work_appdir/usr/bin/$bin_name"
+            if [ -s "$appdir_cache/bin-rpath.txt" ]; then
+              saved_rpath=$(cat "$appdir_cache/bin-rpath.txt")
+              patchelf --set-rpath "$saved_rpath" "$work_appdir/usr/bin/$bin_name"
+            fi
+            mkdir -p "$bundle_root/appimage"
+            out_img="$bundle_root/appimage/AcoFork_0.1.0_amd64.AppImage"
+            sqfs="$RUNNER_TEMP/acofork.squashfs"
+            rm -f "$sqfs" "$out_img"
+            mksquashfs "$work_appdir" "$sqfs" -root-owned -noappend -comp zstd -Xcompression-level 1 -processors "$(nproc)" -b 1M
+            cat "$appdir_cache/runtime-x86_64" "$sqfs" > "$out_img"
+            chmod +x "$out_img"
+            rm -f "$sqfs" "$work_appdir"
+            ls -lh "$out_img"
+            test -s "$out_img"
+          else
+            echo "=== WARM PATH: full linuxdeploy build + capture AppDir template ==="
+            npm run tauri --prefix shell -- build --target ${{ matrix.target }} --bundles deb,appimage --ci
+            appdir_src=$(find "$bundle_root/appimage" -maxdepth 1 -type d -name '*.AppDir' -print -quit)
+            out_img=$(find "$bundle_root/appimage" -maxdepth 1 -type f -name '*.AppImage' -print -quit)
+            test -d "$appdir_src" && test -s "$out_img"
+            bin_src=$(ls "$appdir_src/usr/bin/" | head -n 1)
+            echo "Captured AppDir=$appdir_src bin=$bin_src"
+            rm -rf "$appdir_cache"
+            mkdir -p "$appdir_cache"
+            cp -a "$appdir_src" "$appdir_cache/AcoFork.AppDir"
+            echo -n "acofork-shell" > "$appdir_cache/bin-name.txt"
+            if [ -f "$appdir_src/usr/bin/acofork-shell" ]; then
+              patchelf --print-rpath "$appdir_src/usr/bin/acofork-shell" > "$appdir_cache/bin-rpath.txt" || true
+              echo "Saved rpath=$(cat "$appdir_cache/bin-rpath.txt")"
+              rm -f "$appdir_cache/AcoFork.AppDir/usr/bin/acofork-shell"
+            elif [ -n "$bin_src" ] && [ -f "$appdir_src/usr/bin/$bin_src" ]; then
+              echo -n "$bin_src" > "$appdir_cache/bin-name.txt"
+              patchelf --print-rpath "$appdir_src/usr/bin/$bin_src" > "$appdir_cache/bin-rpath.txt" || true
+              echo "Saved rpath=$(cat "$appdir_cache/bin-rpath.txt")"
+              rm -f "$appdir_cache/AcoFork.AppDir/usr/bin/$bin_src"
+            fi
+            # Extract exact AppImage Type 2 ELF runtime prefix (bytes before SquashFS magic 'hsqs')
+            python3 - "$out_img" "$appdir_cache/runtime-x86_64" <<'PY'
+          import sys
+          src, dst = sys.argv[1], sys.argv[2]
+          data = open(src, 'rb').read(4 * 1024 * 1024)
+          off = data.find(b'hsqs')
+          if off <= 0 or off > 2 * 1024 * 1024:
+              raise SystemExit(f'Unexpected SquashFS offset: {off}')
+          open(dst, 'wb').write(data[:off])
+          print(f'Extracted AppImage runtime: {off} bytes')
+          PY
+            chmod +x "$appdir_cache/runtime-x86_64"
+            du -sh "$appdir_cache" "$appdir_cache/AcoFork.AppDir"
+          fi
       - name: Create macOS DMG deterministically
         if: runner.os == 'macOS'
         shell: bash

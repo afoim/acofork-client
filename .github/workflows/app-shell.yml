@@ -39,6 +39,23 @@ jobs:
           sha=$(gh api repos/afoim/af_preact_spa/commits/main --jq .sha)
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+  check:
+    needs: source
+    if: inputs.publish_run == ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout private client source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: afoim/af_preact_spa
+          ref: ${{ needs.source.outputs.sha }}
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: "24", cache: npm }
+      - run: npm ci --registry=https://registry.npmjs.org --replace-registry-host=always
+      - name: Run lint, format, and unit tests
+        run: npm run lint && npm run format:check && npm test
   frontend:
     needs: source
     if: inputs.publish_run == ''
@@ -57,13 +74,13 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: "24", cache: npm }
       - run: npm ci --registry=https://registry.npmjs.org --replace-registry-host=always
-      - name: Build and validate the private frontend
+      - name: Build and stage the private frontend
         env:
           AF_RELEASE_SHA: ${{ needs.source.outputs.sha }}
           VITE_SITE_TARGET: "2x"
           VITE_COMPLIANCE_MODE: "false"
         run: |
-          npm run check
+          npm run build
           stage=$(node scripts/stage-app.mjs | jq -er .shell)
           test -s "$stage/bundle/index.html"
           test -s "$stage/bundle/shell-release.json"
@@ -103,8 +120,15 @@ jobs:
         shell: bash
         run: echo "APP_BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with: { node-version: "24" }
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: shell/package-lock.json
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          workspaces: "shell/src-tauri -> target"
+          shared-key: "windows-x64-release"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: app-frontend, path: shell/bundle }
       - name: Assemble pinned native workspace
@@ -113,8 +137,8 @@ jobs:
           mkdir -p tests/shell/fixtures
           npm ci --prefix shell --registry=https://registry.npmjs.org --replace-registry-host=always
       - run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
-      - run: cargo test --manifest-path shell/src-tauri/Cargo.toml
       - run: npm run tauri --prefix shell -- build --bundles nsis
+      - run: cargo test --release --manifest-path shell/src-tauri/Cargo.toml
       - name: Build smoke-enabled Windows binary for runtime verification
         run: npm run tauri --prefix shell -- build --no-bundle --features smoke
       - name: Launch WebView and verify native HTTP bridge
@@ -165,18 +189,39 @@ jobs:
         shell: bash
         run: echo "APP_BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with: { node-version: "24" }
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: shell/package-lock.json
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with: { distribution: temurin, java-version: "17" }
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with: { packages: "platform-tools" }
-      - name: Free space on hosted runner
-        if: runner.environment == 'github-hosted'
-        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-      - run: sdkmanager 'ndk;27.2.12479018'
+      - name: Cache Android NDK
+        id: ndk-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+          key: android-ndk-27.2.12479018-linux-x64
+      - name: Install Android NDK
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
+        run: sdkmanager 'ndk;27.2.12479018'
       - run: echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Cache Gradle
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('shell/src-tauri/Cargo.lock', 'shell/package-lock.json') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with: { targets: "aarch64-linux-android,x86_64-linux-android" }
+        with: { targets: "aarch64-linux-android" }
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          workspaces: "shell/src-tauri -> target"
+          shared-key: "android-aarch64-release"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: app-frontend, path: shell/bundle }
       - name: Assemble pinned native workspace
@@ -220,20 +265,79 @@ jobs:
           path: shell/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 14
+  android-smoke:
+    needs: [source, frontend]
+    if: inputs.verify_android == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout private client source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: afoim/af_preact_spa
+          ref: ${{ needs.source.outputs.sha }}
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          persist-credentials: false
+      - name: Set monotonic native build number
+        shell: bash
+        run: echo "APP_BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: shell/package-lock.json
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with: { packages: "platform-tools" }
+      - name: Free space on hosted runner
+        if: runner.environment == 'github-hosted'
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+      - name: Cache Android NDK
+        id: ndk-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+          key: android-ndk-27.2.12479018-linux-x64
+      - name: Install Android NDK
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
+        run: sdkmanager 'ndk;27.2.12479018'
+      - run: echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Cache Gradle
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('shell/src-tauri/Cargo.lock', 'shell/package-lock.json') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with: { targets: "x86_64-linux-android" }
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          workspaces: "shell/src-tauri -> target"
+          shared-key: "android-x86_64-debug"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: app-frontend, path: shell/bundle }
+      - name: Assemble pinned native workspace
+        shell: bash
+        run: |
+          mkdir -p tests/shell/fixtures
+          npm ci --prefix shell --registry=https://registry.npmjs.org --replace-registry-host=always
+      - run: npm run tauri --prefix shell -- android init --ci
+      - run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
+      - name: Configure unsigned Android smoke build
+        run: node scripts/shell/configure-android.mjs
+        env:
+          APP_VERSION_CODE: ${{ env.APP_BUILD_NUMBER }}
       - name: Build isolated Android emulator debug APK
-        if: inputs.verify_android == true
         run: npm run tauri --prefix shell -- android build --apk --target x86_64 --debug --ci
-      - name: Free emulator disk space
-        if: inputs.verify_android == true
-        run: rm -rf shell/src-tauri/target "$HOME/.gradle/caches"
       - name: Enable emulator acceleration
-        if: inputs.verify_android == true
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Verify Android status bar and public Downloads storage
-        if: inputs.verify_android == true
         env:
           AF_TEST_STAGED_UPDATE: "1"
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
@@ -286,7 +390,10 @@ jobs:
         shell: bash
         run: echo "APP_BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with: { node-version: "24" }
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: shell/package-lock.json
       - name: Linux WebView dependencies
         if: runner.os == 'Linux'
         run: |
@@ -295,6 +402,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }}
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          workspaces: "shell/src-tauri -> target"
+          shared-key: "desktop-${{ matrix.name }}-release"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: app-frontend, path: shell/bundle }
       - name: Assemble pinned native workspace
@@ -303,11 +414,15 @@ jobs:
           mkdir -p tests/shell/fixtures
           npm ci --prefix shell --registry=https://registry.npmjs.org --replace-registry-host=always
       - run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
-      - run: cargo test --manifest-path shell/src-tauri/Cargo.toml
       - run: npm run tauri --prefix shell -- build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --ci
         env:
           APPLE_SIGNING_IDENTITY: "-"
           NO_STRIP: "true"
+      - name: Run Rust unit tests reusing release dependencies
+        shell: bash
+        run: |
+          host_target=$(rustc -vV | awk '/^host:/ {print $2}')
+          cargo test --release --target "$host_target" --manifest-path shell/src-tauri/Cargo.toml
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: AcoFork-${{ matrix.name }}
@@ -333,9 +448,16 @@ jobs:
         shell: bash
         run: echo "APP_BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with: { node-version: "24" }
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: shell/package-lock.json
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { targets: aarch64-apple-ios }
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          workspaces: "shell/src-tauri -> target"
+          shared-key: "ios-aarch64-release"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: app-frontend, path: shell/bundle }
       - name: Assemble pinned native workspace
@@ -357,8 +479,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   release:
-    needs: [source, windows, android, desktop, ios]
-    if: always() && inputs.publish == true && needs.source.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.repository == 'afoim/acofork-client' && (inputs.publish_run != '' || (needs.windows.result == 'success' && needs.android.result == 'success' && needs.desktop.result == 'success' && needs.ios.result == 'success'))
+    needs: [source, check, windows, android, android-smoke, desktop, ios]
+    if: always() && inputs.publish == true && needs.source.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.repository == 'afoim/acofork-client' && (inputs.publish_run != '' || (needs.check.result == 'success' && needs.windows.result == 'success' && needs.android.result == 'success' && (inputs.verify_android != true || needs.android-smoke.result == 'success') && needs.desktop.result == 'success' && needs.ios.result == 'success'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout private client source

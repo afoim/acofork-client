@@ -167,6 +167,20 @@ jobs:
     needs: source
     runs-on: windows-latest
     steps:
+      - name: Speed up ephemeral Windows runner I/O
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          try {
+            $status = Get-MpComputerStatus -ErrorAction Stop
+            Write-Host "Defender RealTimeProtection=$($status.RealTimeProtectionEnabled)"
+            if ($status.RealTimeProtectionEnabled) {
+              Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+              Write-Host "Added ephemeral build directory exclusions"
+            }
+          } catch {
+            Write-Host "Defender exclusion skipped: $($_.Exception.Message)"
+          }
       - name: Checkout private client source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -236,6 +250,20 @@ jobs:
     needs: source
     runs-on: windows-latest
     steps:
+      - name: Speed up ephemeral Windows runner I/O
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          try {
+            $status = Get-MpComputerStatus -ErrorAction Stop
+            Write-Host "Defender RealTimeProtection=$($status.RealTimeProtectionEnabled)"
+            if ($status.RealTimeProtectionEnabled) {
+              Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+              Write-Host "Added ephemeral build directory exclusions"
+            }
+          } catch {
+            Write-Host "Defender exclusion skipped: $($_.Exception.Message)"
+          }
       - name: Checkout private client source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -393,10 +421,10 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-v2-${{ runner.os }}-${{ hashFiles('shell/src-tauri/Cargo.lock', 'shell/package-lock.json') }}
+          key: gradle-v3-${{ runner.os }}-${{ hashFiles('shell/src-tauri/Cargo.lock', 'shell/package-lock.json') }}
           restore-keys: |
+            gradle-v3-${{ runner.os }}-
             gradle-v2-${{ runner.os }}-
-            gradle-${{ runner.os }}-
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { targets: "aarch64-linux-android" }
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
@@ -491,7 +519,12 @@ jobs:
           if [ -f shell/src-tauri/gen/android/app/build.gradle.kts ]; then
             sed -i '/optimization {/,/}/ s/enable = true/enable = false/' shell/src-tauri/gen/android/app/build.gradle.kts
           fi
-      - run: npm run tauri --prefix shell -- android build --apk --target aarch64 --ci
+      - shell: bash
+        run: |
+          CARGO_LOG=cargo::core::compiler::fingerprint=info npm run tauri --prefix shell -- android build --apk --target aarch64 --ci 2>"$RUNNER_TEMP/android-cargo.log" || { rc=$?; tail -n 60 "$RUNNER_TEMP/android-cargo.log" >&2; exit $rc; }
+          grep -E 'fingerprint|dirty|stale|env.*changed|Compiling |Finished |WARNING:|Error|FAILURE' "$RUNNER_TEMP/android-cargo.log" | grep -vE 'deprecated|obsolete|suppressAgpWarnings' | head -n 45 || true
+          apk=$(find shell/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print -quit)
+          ls -lh "$apk"
         env:
           AF_SKIP_DUP_RUST_BUILD: "1"
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.APP_ANDROID_KEYSTORE_PASSWORD }}
@@ -600,10 +633,10 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-v2-${{ runner.os }}-${{ hashFiles('shell/src-tauri/Cargo.lock', 'shell/package-lock.json') }}
+          key: gradle-v3-${{ runner.os }}-${{ hashFiles('shell/src-tauri/Cargo.lock', 'shell/package-lock.json') }}
           restore-keys: |
+            gradle-v3-${{ runner.os }}-
             gradle-v2-${{ runner.os }}-
-            gradle-${{ runner.os }}-
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { targets: "x86_64-linux-android" }
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2

@@ -408,6 +408,11 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Cache Android emulator system image
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ env.ANDROID_HOME }}/system-images/android-35/google_apis/x86_64
+          key: android-sysimg-35-google-apis-x86_64
       - name: Verify Android status bar and public Downloads storage
         env:
           AF_TEST_STAGED_UPDATE: "1"
@@ -496,12 +501,22 @@ jobs:
           dmg_dir="shell/src-tauri/target/${{ matrix.target }}/release/bundle/dmg"
           app_path="shell/src-tauri/target/${{ matrix.target }}/release/bundle/macos/AcoFork.app"
           test -d "$app_path"
+          df -h / "$RUNNER_TEMP"
+          du -sh "$app_path"
           mkdir -p "$dmg_dir"
-          rm -rf "$RUNNER_TEMP/dmg-stage"
-          mkdir -p "$RUNNER_TEMP/dmg-stage"
-          cp -R "$app_path" "$RUNNER_TEMP/dmg-stage/"
-          ln -s /Applications "$RUNNER_TEMP/dmg-stage/Applications"
-          hdiutil create -volname "AcoFork" -srcfolder "$RUNNER_TEMP/dmg-stage" -ov -format UDZO "$dmg_dir/AcoFork_0.1.0_universal.dmg"
+          app_mb=$(du -sm "$app_path" | awk '{print $1}')
+          dmg_mb=$((app_mb * 2 + 128))
+          rw_dmg="$RUNNER_TEMP/acofork-rw.dmg"
+          mount_dir="$RUNNER_TEMP/dmg-mount"
+          rm -rf "$rw_dmg" "$mount_dir"
+          hdiutil create -size "${dmg_mb}m" -fs HFS+ -volname "AcoFork" -ov "$rw_dmg"
+          mkdir -p "$mount_dir"
+          hdiutil attach "$rw_dmg" -mountpoint "$mount_dir" -nobrowse -quiet
+          cp -R "$app_path" "$mount_dir/"
+          ln -s /Applications "$mount_dir/Applications"
+          hdiutil detach "$mount_dir" -quiet
+          hdiutil convert "$rw_dmg" -format UDZO -ov -o "$dmg_dir/AcoFork_0.1.0_universal.dmg"
+          rm -rf "$rw_dmg" "$mount_dir"
           test -s "$dmg_dir/AcoFork_0.1.0_universal.dmg"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

@@ -106,7 +106,7 @@ jobs:
             overwrite: true,
           }
   rust-test:
-    needs: [source, frontend]
+    needs: source
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout private client source
@@ -134,8 +134,25 @@ jobs:
         with:
           workspaces: "shell/src-tauri -> target"
           shared-key: "rust-test-linux-x64-dev"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with: { name: app-frontend, path: shell/bundle }
+      - name: Wait for and download app-frontend
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p shell
+          for i in $(seq 1 90); do
+            rm -rf shell/bundle
+            if gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n app-frontend -D shell/bundle 2>/dev/null; then
+              test -s shell/bundle/index.html && test -s shell/bundle/shell-release.json
+              exit 0
+            fi
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name=="frontend") | "\(.status):\(.conclusion // "")"' 2>/dev/null || true)
+            if [[ "$status" == completed:* && "$status" != completed:success ]]; then
+              echo "frontend failed ($status)" >&2; exit 1
+            fi
+            sleep 2
+          done
+          echo "Timed out waiting for app-frontend" >&2; exit 1
       - name: Assemble pinned native workspace
         shell: bash
         run: |
@@ -147,7 +164,7 @@ jobs:
       - run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
       - run: cargo test --manifest-path shell/src-tauri/Cargo.toml
   windows:
-    needs: [source, frontend]
+    needs: source
     runs-on: windows-latest
     steps:
       - name: Checkout private client source
@@ -170,8 +187,25 @@ jobs:
         with:
           workspaces: "shell/src-tauri -> target"
           shared-key: "windows-x64-release"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with: { name: app-frontend, path: shell/bundle }
+      - name: Wait for and download app-frontend
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p shell
+          for i in $(seq 1 90); do
+            rm -rf shell/bundle
+            if gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n app-frontend -D shell/bundle 2>/dev/null; then
+              test -s shell/bundle/index.html && test -s shell/bundle/shell-release.json
+              exit 0
+            fi
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name=="frontend") | "\(.status):\(.conclusion // "")"' 2>/dev/null || true)
+            if [[ "$status" == completed:* && "$status" != completed:success ]]; then
+              echo "frontend failed ($status)" >&2; exit 1
+            fi
+            sleep 2
+          done
+          echo "Timed out waiting for app-frontend" >&2; exit 1
       - name: Assemble pinned native workspace
         shell: bash
         run: |
@@ -190,7 +224,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   windows-smoke:
-    needs: [source, frontend]
+    needs: source
     runs-on: windows-latest
     steps:
       - name: Checkout private client source
@@ -214,8 +248,25 @@ jobs:
           workspaces: "shell/src-tauri -> target"
           shared-key: "windows-x64-release"
           save-if: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with: { name: app-frontend, path: shell/bundle }
+      - name: Wait for and download app-frontend
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p shell
+          for i in $(seq 1 90); do
+            rm -rf shell/bundle
+            if gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n app-frontend -D shell/bundle 2>/dev/null; then
+              test -s shell/bundle/index.html && test -s shell/bundle/shell-release.json
+              exit 0
+            fi
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name=="frontend") | "\(.status):\(.conclusion // "")"' 2>/dev/null || true)
+            if [[ "$status" == completed:* && "$status" != completed:success ]]; then
+              echo "frontend failed ($status)" >&2; exit 1
+            fi
+            sleep 2
+          done
+          echo "Timed out waiting for app-frontend" >&2; exit 1
       - name: Assemble pinned native workspace
         shell: bash
         run: |
@@ -254,7 +305,7 @@ jobs:
             retention-days: 7,
           }
   android:
-    needs: [source, frontend]
+    needs: source
     runs-on: ubuntu-latest
     steps:
       - name: Checkout private client source
@@ -301,8 +352,25 @@ jobs:
         with:
           workspaces: "shell/src-tauri -> target"
           shared-key: "android-aarch64-release"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with: { name: app-frontend, path: shell/bundle }
+      - name: Wait for and download app-frontend
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p shell
+          for i in $(seq 1 90); do
+            rm -rf shell/bundle
+            if gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n app-frontend -D shell/bundle 2>/dev/null; then
+              test -s shell/bundle/index.html && test -s shell/bundle/shell-release.json
+              exit 0
+            fi
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name=="frontend") | "\(.status):\(.conclusion // "")"' 2>/dev/null || true)
+            if [[ "$status" == completed:* && "$status" != completed:success ]]; then
+              echo "frontend failed ($status)" >&2; exit 1
+            fi
+            sleep 2
+          done
+          echo "Timed out waiting for app-frontend" >&2; exit 1
       - name: Assemble pinned native workspace
         shell: bash
         run: |
@@ -327,12 +395,10 @@ jobs:
           gradle.projectsEvaluated {
             if (System.getenv("AF_SKIP_DUP_RUST_BUILD") == "1") {
               rootProject.allprojects { proj ->
-                proj.tasks.matching { it.name.startsWith("rustBuild") }.configureEach { t ->
-                  onlyIf {
-                    def abi = t.name.contains("Arm64") ? "arm64-v8a" : (t.name.contains("X86_64") ? "x86_64" : "")
-                    if (!abi) return true
-                    def so = proj.file("src/main/jniLibs/${abi}/libacofork_shell.so")
-                    return !so.exists()
+                def hasSo = proj.file("src/main/jniLibs/arm64-v8a/libacofork_shell.so").exists() || proj.file("src/main/jniLibs/x86_64/libacofork_shell.so").exists()
+                if (hasSo) {
+                  proj.tasks.matching { it.name.startsWith("rustBuild") }.configureEach { t ->
+                    t.enabled = false
                   }
                 }
               }
@@ -366,7 +432,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   android-smoke:
-    needs: [source, frontend]
+    needs: source
     if: inputs.verify_android == true
     runs-on: ubuntu-latest
     steps:
@@ -422,8 +488,25 @@ jobs:
         with:
           workspaces: "shell/src-tauri -> target"
           shared-key: "android-x86_64-debug"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with: { name: app-frontend, path: shell/bundle }
+      - name: Wait for and download app-frontend
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p shell
+          for i in $(seq 1 90); do
+            rm -rf shell/bundle
+            if gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n app-frontend -D shell/bundle 2>/dev/null; then
+              test -s shell/bundle/index.html && test -s shell/bundle/shell-release.json
+              exit 0
+            fi
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name=="frontend") | "\(.status):\(.conclusion // "")"' 2>/dev/null || true)
+            if [[ "$status" == completed:* && "$status" != completed:success ]]; then
+              echo "frontend failed ($status)" >&2; exit 1
+            fi
+            sleep 2
+          done
+          echo "Timed out waiting for app-frontend" >&2; exit 1
       - name: Assemble pinned native workspace
         shell: bash
         run: |
@@ -443,12 +526,10 @@ jobs:
           gradle.projectsEvaluated {
             if (System.getenv("AF_SKIP_DUP_RUST_BUILD") == "1") {
               rootProject.allprojects { proj ->
-                proj.tasks.matching { it.name.startsWith("rustBuild") }.configureEach { t ->
-                  onlyIf {
-                    def abi = t.name.contains("Arm64") ? "arm64-v8a" : (t.name.contains("X86_64") ? "x86_64" : "")
-                    if (!abi) return true
-                    def so = proj.file("src/main/jniLibs/${abi}/libacofork_shell.so")
-                    return !so.exists()
+                def hasSo = proj.file("src/main/jniLibs/arm64-v8a/libacofork_shell.so").exists() || proj.file("src/main/jniLibs/x86_64/libacofork_shell.so").exists()
+                if (hasSo) {
+                  proj.tasks.matching { it.name.startsWith("rustBuild") }.configureEach { t ->
+                    t.enabled = false
                   }
                 }
               }
@@ -492,7 +573,7 @@ jobs:
             retention-days: 7,
           }
   desktop:
-    needs: [source, frontend]
+    needs: source
     strategy:
       fail-fast: false
       matrix:
@@ -544,8 +625,25 @@ jobs:
         with:
           path: ~/.cache/tauri
           key: linux-tauri-bundle-tools-v1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with: { name: app-frontend, path: shell/bundle }
+      - name: Wait for and download app-frontend
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p shell
+          for i in $(seq 1 90); do
+            rm -rf shell/bundle
+            if gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n app-frontend -D shell/bundle 2>/dev/null; then
+              test -s shell/bundle/index.html && test -s shell/bundle/shell-release.json
+              exit 0
+            fi
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name=="frontend") | "\(.status):\(.conclusion // "")"' 2>/dev/null || true)
+            if [[ "$status" == completed:* && "$status" != completed:success ]]; then
+              echo "frontend failed ($status)" >&2; exit 1
+            fi
+            sleep 2
+          done
+          echo "Timed out waiting for app-frontend" >&2; exit 1
       - name: Assemble pinned native workspace
         shell: bash
         run: |
@@ -599,7 +697,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   ios:
-    needs: [source, frontend]
+    needs: source
     runs-on: macos-latest
     steps:
       - name: Checkout private client source
@@ -623,8 +721,25 @@ jobs:
         with:
           workspaces: "shell/src-tauri -> target"
           shared-key: "ios-aarch64-release"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with: { name: app-frontend, path: shell/bundle }
+      - name: Wait for and download app-frontend
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p shell
+          for i in $(seq 1 90); do
+            rm -rf shell/bundle
+            if gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n app-frontend -D shell/bundle 2>/dev/null; then
+              test -s shell/bundle/index.html && test -s shell/bundle/shell-release.json
+              exit 0
+            fi
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name=="frontend") | "\(.status):\(.conclusion // "")"' 2>/dev/null || true)
+            if [[ "$status" == completed:* && "$status" != completed:success ]]; then
+              echo "frontend failed ($status)" >&2; exit 1
+            fi
+            sleep 2
+          done
+          echo "Timed out waiting for app-frontend" >&2; exit 1
       - name: Assemble pinned native workspace
         shell: bash
         run: |
@@ -654,8 +769,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   release:
-    needs: [source, check, rust-test, windows, windows-smoke, android, android-smoke, desktop, ios]
-    if: always() && inputs.publish == true && needs.source.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.repository == 'afoim/acofork-client' && (inputs.publish_run != '' || (needs.check.result == 'success' && needs.rust-test.result == 'success' && needs.windows.result == 'success' && needs.windows-smoke.result == 'success' && needs.android.result == 'success' && (inputs.verify_android != true || needs.android-smoke.result == 'success') && needs.desktop.result == 'success' && needs.ios.result == 'success'))
+    needs: [source, frontend, check, rust-test, windows, windows-smoke, android, android-smoke, desktop, ios]
+    if: always() && inputs.publish == true && needs.source.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.repository == 'afoim/acofork-client' && (inputs.publish_run != '' || (needs.frontend.result == 'success' && needs.check.result == 'success' && needs.rust-test.result == 'success' && needs.windows.result == 'success' && needs.windows-smoke.result == 'success' && needs.android.result == 'success' && (inputs.verify_android != true || needs.android-smoke.result == 'success') && needs.desktop.result == 'success' && needs.ios.result == 'success'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout private client source

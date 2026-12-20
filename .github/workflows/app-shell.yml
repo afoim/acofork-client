@@ -360,7 +360,10 @@ jobs:
           echo "has_platform_tools=$has_pt" >> "$GITHUB_OUTPUT"
           echo "android_home=${ANDROID_HOME:-}" >> "$GITHUB_OUTPUT"
           echo "ndk_path=$ndk_path" >> "$GITHUB_OUTPUT"
-          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>} has_pt=$has_pt ndk_path=${ndk_path:-<missing>}"
+          ndk_ver="27.2.12479018"
+          if [ -n "$ndk_path" ]; then ndk_ver=$(basename "$ndk_path"); fi
+          echo "ndk_ver=$ndk_ver" >> "$GITHUB_OUTPUT"
+          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>} has_pt=$has_pt ndk_path=${ndk_path:-<missing>} ndk_ver=$ndk_ver"
       - if: steps.android-env.outputs.has_platform_tools != 'true'
         uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with: { packages: "platform-tools" }
@@ -399,7 +402,7 @@ jobs:
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           workspaces: "shell/src-tauri -> target"
-          shared-key: "android-aarch64-release"
+          shared-key: "android-aarch64-release-${{ steps.android-env.outputs.ndk_ver }}"
       - name: Wait for and download app-frontend
         shell: bash
         env:
@@ -556,7 +559,10 @@ jobs:
           echo "has_platform_tools=$has_pt" >> "$GITHUB_OUTPUT"
           echo "android_home=${ANDROID_HOME:-}" >> "$GITHUB_OUTPUT"
           echo "ndk_path=$ndk_path" >> "$GITHUB_OUTPUT"
-          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>} has_pt=$has_pt ndk_path=${ndk_path:-<missing>}"
+          ndk_ver="27.2.12479018"
+          if [ -n "$ndk_path" ]; then ndk_ver=$(basename "$ndk_path"); fi
+          echo "ndk_ver=$ndk_ver" >> "$GITHUB_OUTPUT"
+          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>} has_pt=$has_pt ndk_path=${ndk_path:-<missing>} ndk_ver=$ndk_ver"
       - if: steps.android-smoke-env.outputs.has_platform_tools != 'true'
         uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with: { packages: "platform-tools" }
@@ -603,7 +609,7 @@ jobs:
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           workspaces: "shell/src-tauri -> target"
-          shared-key: "android-x86_64-debug"
+          shared-key: "android-x86_64-debug-${{ steps.android-smoke-env.outputs.ndk_ver }}"
       - name: Wait for and download app-frontend
         shell: bash
         env:
@@ -716,6 +722,78 @@ jobs:
             overwrite: true,
             retention-days: 7,
           }
+  macos-x86_64:
+    needs: source
+    runs-on: macos-latest
+    steps:
+      - name: Checkout private client source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: afoim/af_preact_spa
+          ref: ${{ needs.source.outputs.sha }}
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          persist-credentials: false
+      - name: Set monotonic native build number
+        shell: bash
+        run: echo "APP_BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: shell/package-lock.json
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with: { targets: x86_64-apple-darwin }
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          workspaces: "shell/src-tauri -> target"
+          shared-key: "desktop-macOS-universal-release"
+          save-if: false
+      - name: Wait for and download app-frontend
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p shell
+          for i in $(seq 1 90); do
+            rm -rf shell/bundle
+            if gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n app-frontend -D shell/bundle 2>/dev/null; then
+              test -s shell/bundle/index.html && test -s shell/bundle/shell-release.json
+              exit 0
+            fi
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name=="frontend") | "\(.status):\(.conclusion // "")"' 2>/dev/null || true)
+            if [[ "$status" == completed:* && "$status" != completed:success ]]; then
+              echo "frontend failed ($status)" >&2; exit 1
+            fi
+            sleep 2
+          done
+          echo "Timed out waiting for app-frontend" >&2; exit 1
+      - name: Assemble pinned native workspace
+        shell: bash
+        run: |
+          mkdir -p tests/shell/fixtures
+          npm ci --prefix shell --registry=https://registry.npmjs.org --replace-registry-host=always
+      - name: Limit macOS runner build to rlib crate-type
+        shell: bash
+        run: sed -i '' 's/crate-type = \["staticlib", "cdylib", "rlib"\]/crate-type = ["rlib"]/' shell/src-tauri/Cargo.toml
+      - name: Cache generated desktop icons
+        id: icons-cache-mac-x64
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: shell/src-tauri/icons
+          key: icons-v1-${{ hashFiles('public/original-icon-192.png') }}
+      - if: steps.icons-cache-mac-x64.outputs.cache-hit != 'true'
+        run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
+      - run: npm run tauri --prefix shell -- build --target x86_64-apple-darwin --no-bundle --ci
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-x86_64-bin
+          overwrite: true
+          compression-level: 0
+          path: shell/src-tauri/target/x86_64-apple-darwin/release/acofork-shell
+          if-no-files-found: error
+          retention-days: 1
   desktop:
     needs: source
     strategy:
@@ -730,7 +808,7 @@ jobs:
             }
           - {
               os: macos-latest,
-              target: universal-apple-darwin,
+              target: aarch64-apple-darwin,
               bundles: app,
               name: macOS-universal,
             }
@@ -758,7 +836,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libfuse2
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }}
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           workspaces: "shell/src-tauri -> target"
@@ -856,9 +934,11 @@ jobs:
             sqfs="$RUNNER_TEMP/acofork.squashfs"
             rm -f "$sqfs" "$out_img"
             mksquashfs "$work_appdir" "$sqfs" -root-owned -noappend -comp zstd -Xcompression-level 1 -processors "$(nproc)" -b 1M
+            unsquashfs -l "$sqfs" | grep -q "usr/bin/$bin_name"
             cat "$appdir_cache/runtime-x86_64" "$sqfs" > "$out_img"
             chmod +x "$out_img"
-            rm -f "$sqfs" "$work_appdir"
+            rm -f "$sqfs"
+            rm -rf "$work_appdir"
             ls -lh "$out_img"
             test -s "$out_img"
           else
@@ -900,10 +980,36 @@ jobs:
       - name: Create macOS DMG deterministically
         if: runner.os == 'macOS'
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           dmg_dir="shell/src-tauri/target/${{ matrix.target }}/release/bundle/dmg"
           app_path="shell/src-tauri/target/${{ matrix.target }}/release/bundle/macos/AcoFork.app"
           test -d "$app_path"
+          x86_dir="$RUNNER_TEMP/macos-x86_64-bin"
+          x86_ok=0
+          for i in $(seq 1 90); do
+            rm -rf "$x86_dir"
+            if gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n macos-x86_64-bin -D "$x86_dir" 2>/dev/null; then
+              if [ -s "$x86_dir/acofork-shell" ]; then x86_ok=1; break; fi
+            fi
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name=="macos-x86_64") | "\(.status):\(.conclusion // "")"' 2>/dev/null || true)
+            if [[ "$status" == completed:* && "$status" != completed:success ]]; then
+              echo "macos-x86_64 failed ($status)" >&2; exit 1
+            fi
+            sleep 2
+          done
+          test "$x86_ok" -eq 1
+          chmod +x "$x86_dir/acofork-shell"
+          app_bin="$app_path/Contents/MacOS/acofork-shell"
+          lipo -create "$app_bin" "$x86_dir/acofork-shell" -output "${app_bin}.universal"
+          mv -f "${app_bin}.universal" "$app_bin"
+          chmod +x "$app_bin"
+          archs=$(lipo -archs "$app_bin")
+          echo "Universal binary archs: $archs"
+          [[ "$archs" == *arm64* && "$archs" == *x86_64* ]]
+          codesign --force --sign - --deep "$app_path"
+          rm -rf "$x86_dir"
           df -h / "$RUNNER_TEMP"
           du -sh "$app_path"
           mkdir -p "$dmg_dir"
@@ -1006,8 +1112,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   release:
-    needs: [source, frontend, check, rust-test, windows, windows-smoke, android, android-smoke, desktop, ios]
-    if: always() && inputs.publish == true && needs.source.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.repository == 'afoim/acofork-client' && (inputs.publish_run != '' || (needs.frontend.result == 'success' && needs.check.result == 'success' && needs.rust-test.result == 'success' && needs.windows.result == 'success' && needs.windows-smoke.result == 'success' && needs.android.result == 'success' && (inputs.verify_android != true || needs.android-smoke.result == 'success') && needs.desktop.result == 'success' && needs.ios.result == 'success'))
+    needs: [source, frontend, check, rust-test, windows, windows-smoke, android, android-smoke, macos-x86_64, desktop, ios]
+    if: always() && inputs.publish == true && needs.source.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.repository == 'afoim/acofork-client' && (inputs.publish_run != '' || (needs.frontend.result == 'success' && needs.check.result == 'success' && needs.rust-test.result == 'success' && needs.windows.result == 'success' && needs.windows-smoke.result == 'success' && needs.android.result == 'success' && (inputs.verify_android != true || needs.android-smoke.result == 'success') && needs.macos-x86_64.result == 'success' && needs.desktop.result == 'success' && needs.ios.result == 'success'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout private client source

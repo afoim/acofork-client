@@ -105,6 +105,45 @@ jobs:
             retention-days: 14,
             overwrite: true,
           }
+  rust-test:
+    needs: [source, frontend]
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout private client source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: afoim/af_preact_spa
+          ref: ${{ needs.source.outputs.sha }}
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          persist-credentials: false
+      - name: Set monotonic native build number
+        shell: bash
+        run: echo "APP_BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: shell/package-lock.json
+      - name: Linux WebView dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libfuse2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with: { targets: x86_64-unknown-linux-gnu }
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          workspaces: "shell/src-tauri -> target"
+          shared-key: "desktop-Linux-x64-release"
+          save-if: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: app-frontend, path: shell/bundle }
+      - name: Assemble pinned native workspace
+        shell: bash
+        run: |
+          mkdir -p tests/shell/fixtures
+          npm ci --prefix shell --registry=https://registry.npmjs.org --replace-registry-host=always
+      - run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
+      - run: cargo test --release --target x86_64-unknown-linux-gnu --manifest-path shell/src-tauri/Cargo.toml
   windows:
     needs: [source, frontend]
     runs-on: windows-latest
@@ -138,7 +177,46 @@ jobs:
           npm ci --prefix shell --registry=https://registry.npmjs.org --replace-registry-host=always
       - run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
       - run: npm run tauri --prefix shell -- build --bundles nsis
-      - run: cargo test --release --manifest-path shell/src-tauri/Cargo.toml
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: AcoFork-Windows
+          overwrite: true
+          path: shell/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14
+  windows-smoke:
+    needs: [source, frontend]
+    runs-on: windows-latest
+    steps:
+      - name: Checkout private client source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: afoim/af_preact_spa
+          ref: ${{ needs.source.outputs.sha }}
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          persist-credentials: false
+      - name: Set monotonic native build number
+        shell: bash
+        run: echo "APP_BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: shell/package-lock.json
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          workspaces: "shell/src-tauri -> target"
+          shared-key: "windows-x64-release"
+          save-if: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: app-frontend, path: shell/bundle }
+      - name: Assemble pinned native workspace
+        shell: bash
+        run: |
+          mkdir -p tests/shell/fixtures
+          npm ci --prefix shell --registry=https://registry.npmjs.org --replace-registry-host=always
+      - run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
       - name: Build smoke-enabled Windows binary for runtime verification
         run: npm run tauri --prefix shell -- build --no-bundle --features smoke
       - name: Launch WebView and verify native HTTP bridge
@@ -167,13 +245,6 @@ jobs:
             overwrite: true,
             retention-days: 7,
           }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: AcoFork-Windows
-          overwrite: true
-          path: shell/src-tauri/target/release/bundle/nsis/*.exe
-          if-no-files-found: error
-          retention-days: 14
   android:
     needs: [source, frontend]
     runs-on: ubuntu-latest
@@ -374,7 +445,7 @@ jobs:
           - {
               os: macos-latest,
               target: universal-apple-darwin,
-              bundles: dmg,
+              bundles: app,
               name: macOS-universal,
             }
     runs-on: ${{ matrix.os }}
@@ -398,7 +469,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libfuse2
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libfuse2
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }}
@@ -418,11 +489,20 @@ jobs:
         env:
           APPLE_SIGNING_IDENTITY: "-"
           NO_STRIP: "true"
-      - name: Run Rust unit tests reusing release dependencies
+      - name: Create macOS DMG deterministically
+        if: runner.os == 'macOS'
         shell: bash
         run: |
-          host_target=$(rustc -vV | awk '/^host:/ {print $2}')
-          cargo test --release --target "$host_target" --manifest-path shell/src-tauri/Cargo.toml
+          dmg_dir="shell/src-tauri/target/${{ matrix.target }}/release/bundle/dmg"
+          app_path="shell/src-tauri/target/${{ matrix.target }}/release/bundle/macos/AcoFork.app"
+          test -d "$app_path"
+          mkdir -p "$dmg_dir"
+          rm -rf "$RUNNER_TEMP/dmg-stage"
+          mkdir -p "$RUNNER_TEMP/dmg-stage"
+          cp -R "$app_path" "$RUNNER_TEMP/dmg-stage/"
+          ln -s /Applications "$RUNNER_TEMP/dmg-stage/Applications"
+          hdiutil create -volname "AcoFork" -srcfolder "$RUNNER_TEMP/dmg-stage" -ov -format UDZO "$dmg_dir/AcoFork_0.1.0_universal.dmg"
+          test -s "$dmg_dir/AcoFork_0.1.0_universal.dmg"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: AcoFork-${{ matrix.name }}
@@ -479,8 +559,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   release:
-    needs: [source, check, windows, android, android-smoke, desktop, ios]
-    if: always() && inputs.publish == true && needs.source.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.repository == 'afoim/acofork-client' && (inputs.publish_run != '' || (needs.check.result == 'success' && needs.windows.result == 'success' && needs.android.result == 'success' && (inputs.verify_android != true || needs.android-smoke.result == 'success') && needs.desktop.result == 'success' && needs.ios.result == 'success'))
+    needs: [source, check, rust-test, windows, windows-smoke, android, android-smoke, desktop, ios]
+    if: always() && inputs.publish == true && needs.source.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.repository == 'afoim/acofork-client' && (inputs.publish_run != '' || (needs.check.result == 'success' && needs.rust-test.result == 'success' && needs.windows.result == 'success' && needs.windows-smoke.result == 'success' && needs.android.result == 'success' && (inputs.verify_android != true || needs.android-smoke.result == 'success') && needs.desktop.result == 'success' && needs.ios.result == 'success'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout private client source

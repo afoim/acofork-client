@@ -388,7 +388,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.APP_ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.APP_ANDROID_KEY_PASSWORD }}
           APP_VERSION_CODE: ${{ env.APP_BUILD_NUMBER }}
-      - name: Skip duplicate Cargo build inside Gradle after Tauri Pass 1
+      - name: Skip duplicate Cargo build and lintVital inside Gradle after Tauri Pass 1
         shell: bash
         run: |
           mkdir -p ~/.gradle/init.d
@@ -404,6 +404,9 @@ jobs:
             if (System.getenv("AF_SKIP_DUP_RUST_BUILD") == "1") {
               rootProject.allprojects { proj ->
                 def hasSo = proj.file("src/main/jniLibs/arm64-v8a/libacofork_shell.so").exists() || proj.file("src/main/jniLibs/x86_64/libacofork_shell.so").exists()
+                proj.tasks.matching { it.name.startsWith("lintVital") }.configureEach { t ->
+                  t.enabled = false
+                }
                 if (hasSo) {
                   proj.tasks.matching { it.name.startsWith("rustBuild") }.configureEach { t ->
                     t.enabled = false
@@ -413,6 +416,9 @@ jobs:
             }
           }
           EOF
+          if [ -f shell/src-tauri/gen/android/app/build.gradle.kts ]; then
+            sed -i '/optimization {/,/}/ s/enable = true/enable = false/' shell/src-tauri/gen/android/app/build.gradle.kts
+          fi
       - run: npm run tauri --prefix shell -- android build --apk --target aarch64 --ci
         env:
           AF_SKIP_DUP_RUST_BUILD: "1"

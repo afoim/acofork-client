@@ -214,12 +214,21 @@ jobs:
       - name: Limit Windows runner build to rlib crate-type
         shell: bash
         run: sed -i 's/crate-type = \["staticlib", "cdylib", "rlib"\]/crate-type = ["rlib"]/' shell/src-tauri/Cargo.toml
-      - run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
-      - run: npm run tauri --prefix shell -- build --bundles nsis
+      - name: Cache generated desktop icons
+        id: icons-cache-win
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: shell/src-tauri/icons
+          key: icons-v1-${{ hashFiles('public/original-icon-192.png') }}
+      - if: steps.icons-cache-win.outputs.cache-hit != 'true'
+        run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
+      - shell: bash
+        run: npm run tauri --prefix shell -- build --bundles nsis --config '{"bundle":{"windows":{"nsis":{"compression":"zlib"}}}}'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: AcoFork-Windows
           overwrite: true
+          compression-level: 0
           path: shell/src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 14
@@ -275,7 +284,14 @@ jobs:
       - name: Limit Windows smoke build to rlib crate-type
         shell: bash
         run: sed -i 's/crate-type = \["staticlib", "cdylib", "rlib"\]/crate-type = ["rlib"]/' shell/src-tauri/Cargo.toml
-      - run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
+      - name: Cache generated desktop icons
+        id: icons-cache-win-smoke
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: shell/src-tauri/icons
+          key: icons-v1-${{ hashFiles('public/original-icon-192.png') }}
+      - if: steps.icons-cache-win-smoke.outputs.cache-hit != 'true'
+        run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
       - name: Build smoke-enabled Windows binary for runtime verification
         run: npm run tauri --prefix shell -- build --no-bundle --features smoke
       - name: Launch WebView and verify native HTTP bridge
@@ -325,16 +341,34 @@ jobs:
           cache-dependency-path: shell/package-lock.json
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with: { distribution: temurin, java-version: "17" }
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+      - name: Probe preinstalled Android SDK and NDK
+        id: android-env
+        shell: bash
+        run: |
+          has_pt=false
+          has_ndk=false
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/platform-tools/adb" ]; then
+            has_pt=true
+          fi
+          if [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk/27.2.12479018" ]; then
+            has_ndk=true
+          fi
+          echo "has_platform_tools=$has_pt" >> "$GITHUB_OUTPUT"
+          echo "has_ndk=$has_ndk" >> "$GITHUB_OUTPUT"
+          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>} has_pt=$has_pt has_ndk=$has_ndk"
+          ls -la "${ANDROID_HOME:-/nonexistent}/ndk" 2>/dev/null || true
+      - if: steps.android-env.outputs.has_platform_tools != 'true'
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with: { packages: "platform-tools" }
       - name: Cache Android NDK
         id: ndk-cache
+        if: steps.android-env.outputs.has_ndk != 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
           key: android-ndk-27.2.12479018-linux-x64
       - name: Install Android NDK
-        if: steps.ndk-cache.outputs.cache-hit != 'true'
+        if: steps.android-env.outputs.has_ndk != 'true' && steps.ndk-cache.outputs.cache-hit != 'true'
         run: sdkmanager 'ndk;27.2.12479018'
       - run: echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - name: Cache Gradle
@@ -377,8 +411,30 @@ jobs:
         run: |
           mkdir -p tests/shell/fixtures
           npm ci --prefix shell --registry=https://registry.npmjs.org --replace-registry-host=always
-      - run: npm run tauri --prefix shell -- android init --ci
-      - run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
+      - name: Cache clean generated Android project and icons
+        id: android-gen-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: shell/src-tauri/gen-android-clean
+          key: android-gen-v1-${{ hashFiles('shell/src-tauri/Cargo.toml', 'shell/src-tauri/tauri.conf.json', 'public/original-icon-192.png') }}
+      - name: Restore or generate clean Android project and icons
+        shell: bash
+        run: |
+          if [ "${{ steps.android-gen-cache.outputs.cache-hit }}" = "true" ] && [ -d shell/src-tauri/gen-android-clean/android ]; then
+            mkdir -p shell/src-tauri/gen
+            rm -rf shell/src-tauri/gen/android shell/src-tauri/icons
+            cp -a shell/src-tauri/gen-android-clean/android shell/src-tauri/gen/android
+            cp -a shell/src-tauri/gen-android-clean/icons shell/src-tauri/icons
+            echo "Restored clean Android project and icons from cache"
+          else
+            npm run tauri --prefix shell -- android init --ci
+            npm run tauri --prefix shell -- icon ../public/original-icon-192.png
+            rm -rf shell/src-tauri/gen-android-clean
+            mkdir -p shell/src-tauri/gen-android-clean
+            cp -a shell/src-tauri/gen/android shell/src-tauri/gen-android-clean/android
+            cp -a shell/src-tauri/icons shell/src-tauri/gen-android-clean/icons
+            rm -rf shell/src-tauri/gen-android-clean/android/.gradle shell/src-tauri/gen-android-clean/android/app/build shell/src-tauri/gen-android-clean/android/app/release.jks shell/src-tauri/gen-android-clean/android/app/src/main/jniLibs
+          fi
       - run: |
           test -n "$ANDROID_KEYSTORE_BASE64"
           node scripts/shell/configure-android.mjs
@@ -395,7 +451,7 @@ jobs:
           cat > ~/.gradle/gradle.properties <<'EOF'
           org.gradle.parallel=true
           org.gradle.caching=true
-          org.gradle.configuration-cache=true
+          org.gradle.configuration-cache=false
           org.gradle.vfs.watch=false
           org.gradle.jvmargs=-Xmx4g -XX:+UseParallelGC -Dfile.encoding=UTF-8
           EOF
@@ -442,6 +498,7 @@ jobs:
         with:
           name: AcoFork-Android-arm64
           overwrite: true
+          compression-level: 0
           path: shell/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 14
@@ -467,7 +524,22 @@ jobs:
           cache-dependency-path: shell/package-lock.json
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with: { distribution: temurin, java-version: "17" }
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+      - name: Probe preinstalled Android SDK and NDK
+        id: android-smoke-env
+        shell: bash
+        run: |
+          has_pt=false
+          has_ndk=false
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/platform-tools/adb" ]; then
+            has_pt=true
+          fi
+          if [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk/27.2.12479018" ]; then
+            has_ndk=true
+          fi
+          echo "has_platform_tools=$has_pt" >> "$GITHUB_OUTPUT"
+          echo "has_ndk=$has_ndk" >> "$GITHUB_OUTPUT"
+      - if: steps.android-smoke-env.outputs.has_platform_tools != 'true'
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with: { packages: "platform-tools" }
       - name: Free space on hosted runner if low
         if: runner.environment == 'github-hosted'
@@ -479,12 +551,13 @@ jobs:
           fi
       - name: Cache Android NDK
         id: ndk-cache
+        if: steps.android-smoke-env.outputs.has_ndk != 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
           key: android-ndk-27.2.12479018-linux-x64
       - name: Install Android NDK
-        if: steps.ndk-cache.outputs.cache-hit != 'true'
+        if: steps.android-smoke-env.outputs.has_ndk != 'true' && steps.ndk-cache.outputs.cache-hit != 'true'
         run: sdkmanager 'ndk;27.2.12479018'
       - run: echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - name: Cache Gradle
@@ -527,8 +600,29 @@ jobs:
         run: |
           mkdir -p tests/shell/fixtures
           npm ci --prefix shell --registry=https://registry.npmjs.org --replace-registry-host=always
-      - run: npm run tauri --prefix shell -- android init --ci
-      - run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
+      - name: Cache clean generated Android project and icons
+        id: android-smoke-gen-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: shell/src-tauri/gen-android-clean
+          key: android-gen-v1-${{ hashFiles('shell/src-tauri/Cargo.toml', 'shell/src-tauri/tauri.conf.json', 'public/original-icon-192.png') }}
+      - name: Restore or generate clean Android project and icons
+        shell: bash
+        run: |
+          if [ "${{ steps.android-smoke-gen-cache.outputs.cache-hit }}" = "true" ] && [ -d shell/src-tauri/gen-android-clean/android ]; then
+            mkdir -p shell/src-tauri/gen
+            rm -rf shell/src-tauri/gen/android shell/src-tauri/icons
+            cp -a shell/src-tauri/gen-android-clean/android shell/src-tauri/gen/android
+            cp -a shell/src-tauri/gen-android-clean/icons shell/src-tauri/icons
+          else
+            npm run tauri --prefix shell -- android init --ci
+            npm run tauri --prefix shell -- icon ../public/original-icon-192.png
+            rm -rf shell/src-tauri/gen-android-clean
+            mkdir -p shell/src-tauri/gen-android-clean
+            cp -a shell/src-tauri/gen/android shell/src-tauri/gen-android-clean/android
+            cp -a shell/src-tauri/icons shell/src-tauri/gen-android-clean/icons
+            rm -rf shell/src-tauri/gen-android-clean/android/.gradle shell/src-tauri/gen-android-clean/android/app/build shell/src-tauri/gen-android-clean/android/app/release.jks shell/src-tauri/gen-android-clean/android/app/src/main/jniLibs
+          fi
       - name: Configure unsigned Android smoke build
         run: node scripts/shell/configure-android.mjs
         env:
@@ -540,7 +634,7 @@ jobs:
           cat > ~/.gradle/gradle.properties <<'EOF'
           org.gradle.parallel=true
           org.gradle.caching=true
-          org.gradle.configuration-cache=true
+          org.gradle.configuration-cache=false
           org.gradle.vfs.watch=false
           org.gradle.jvmargs=-Xmx4g -XX:+UseParallelGC -Dfile.encoding=UTF-8
           EOF
@@ -679,11 +773,26 @@ jobs:
           else
             sed -i 's/crate-type = \["staticlib", "cdylib", "rlib"\]/crate-type = ["rlib"]/' shell/src-tauri/Cargo.toml
           fi
-      - run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
+      - name: Cache generated desktop icons
+        id: icons-cache-desktop
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: shell/src-tauri/icons
+          key: icons-v1-${{ hashFiles('public/original-icon-192.png') }}
+      - if: steps.icons-cache-desktop.outputs.cache-hit != 'true'
+        run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
+      - name: Inspect Linux AppImage tooling
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          ls -lh ~/.cache/tauri || true
+          which mksquashfs || true
       - run: npm run tauri --prefix shell -- build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --ci
         env:
           APPLE_SIGNING_IDENTITY: "-"
           NO_STRIP: "true"
+          LDAI_COMP: "gzip"
+          LDAI_VERBOSE: "1"
       - name: Create macOS DMG deterministically
         if: runner.os == 'macOS'
         shell: bash
@@ -705,13 +814,14 @@ jobs:
           cp -R "$app_path" "$mount_dir/"
           ln -s /Applications "$mount_dir/Applications"
           hdiutil detach "$mount_dir" -quiet
-          hdiutil convert "$rw_dmg" -format UDZO -imagekey zlib-level=1 -ov -o "$dmg_dir/AcoFork_0.1.0_universal.dmg"
+          hdiutil convert "$rw_dmg" -format ULFO -ov -o "$dmg_dir/AcoFork_0.1.0_universal.dmg"
           rm -rf "$rw_dmg" "$mount_dir"
           test -s "$dmg_dir/AcoFork_0.1.0_universal.dmg"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: AcoFork-${{ matrix.name }}
           overwrite: true
+          compression-level: 0
           path: |
             shell/src-tauri/target/${{ matrix.target }}/release/bundle/deb/*.deb
             shell/src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage
@@ -787,6 +897,7 @@ jobs:
         with:
           name: AcoFork-iOS-arm64-unsigned
           overwrite: true
+          compression-level: 0
           path: shell/src-tauri/gen/apple/build/**/*.ipa
           if-no-files-found: error
           retention-days: 14

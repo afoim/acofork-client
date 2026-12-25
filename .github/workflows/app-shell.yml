@@ -125,7 +125,16 @@ jobs:
           limit-rlib: "true"
           desktop-icons: cached
       - shell: bash
-        run: npm run tauri --prefix shell -- build --bundles nsis --config '{"bundle":{"windows":{"nsis":{"compression":"zlib"}}}}'
+        run: |
+          shell_version=$(node -p "JSON.parse(require('fs').readFileSync('shell/src-tauri/tauri.conf.json','utf8')).version")
+          [[ "$shell_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          npm run tauri --prefix shell -- build --bundles nsis --config '{"bundle":{"windows":{"nsis":{"compression":"zlib"}}}}'
+          exe=$(find shell/src-tauri/target/release/bundle/nsis -maxdepth 1 -type f -name "*.exe" -print -quit)
+          test -s "$exe"
+          case "$(basename "$exe")" in
+            *"_${shell_version}_"*) ;;
+            *) echo "Unexpected Windows installer filename for version $shell_version: $exe" >&2; exit 1 ;;
+          esac
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: AcoFork-Windows
@@ -192,7 +201,9 @@ jobs:
           disable-lint-vital: "true"
       - run: |
           test -n "$ANDROID_KEYSTORE_BASE64"
-          node scripts/shell/configure-android.mjs
+          shell_version=$(jq -er .version shell/src-tauri/tauri.conf.json)
+          [[ "$shell_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          APP_VERSION_NAME="$shell_version" node scripts/shell/configure-android.mjs
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.APP_ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.APP_ANDROID_KEYSTORE_PASSWORD }}
@@ -210,7 +221,15 @@ jobs:
           apk=$(find shell/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print -quit)
           tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$tools/apksigner" verify "$apk"
-          test "$("$tools/aapt" dump badging "$apk" | sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p")" = "$((1000 + APP_BUILD_NUMBER))"
+          badging=$("$tools/aapt" dump badging "$apk")
+          actual_code=$(printf '%s\n' "$badging" | sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p")
+          actual_name=$(printf '%s\n' "$badging" | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p")
+          expected_code=$((1000 + APP_BUILD_NUMBER))
+          expected_name=$(jq -er .version shell/src-tauri/tauri.conf.json)
+          echo "Verified APK versionCode=$actual_code (expected $expected_code), versionName=$actual_name (expected $expected_name)"
+          test "$actual_code" = "$expected_code"
+          test "$actual_code" -gt 1064
+          test "$actual_name" = "$expected_name"
       - name: Scrub Android release keystore from runner disk
         if: always()
         shell: bash
@@ -242,7 +261,9 @@ jobs:
           cache-profile: x86_64-debug
           free-disk-space: "true"
       - name: Configure unsigned Android smoke build
-        run: node scripts/shell/configure-android.mjs
+        run: |
+          shell_version=$(jq -er .version shell/src-tauri/tauri.conf.json)
+          APP_VERSION_NAME="$shell_version" node scripts/shell/configure-android.mjs
         env:
           APP_VERSION_CODE: ${{ env.APP_BUILD_NUMBER }}
       - name: Build isolated Android emulator debug APK
@@ -319,6 +340,8 @@ jobs:
         env:
           NO_STRIP: "true"
         run: |
+          shell_version=$(jq -er .version shell/src-tauri/tauri.conf.json)
+          [[ "$shell_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
           bundle_root="shell/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle"
           appdir_cache="$HOME/.cache/acofork-appdir"
           if [ "${{ steps.appdir-cache.outputs.cache-hit }}" = "true" ] && [ -d "$appdir_cache/AcoFork.AppDir" ] && [ -x "$appdir_cache/runtime-x86_64" ] && [ -s "$appdir_cache/bin-name.txt" ]; then
@@ -335,7 +358,7 @@ jobs:
               patchelf --set-rpath "$saved_rpath" "$work_appdir/usr/bin/$bin_name"
             fi
             mkdir -p "$bundle_root/appimage"
-            out_img="$bundle_root/appimage/AcoFork_0.1.0_amd64.AppImage"
+            out_img="$bundle_root/appimage/AcoFork_${shell_version}_amd64.AppImage"
             sqfs="$RUNNER_TEMP/acofork.squashfs"
             rm -f "$sqfs" "$out_img"
             mksquashfs "$work_appdir" "$sqfs" -root-owned -noappend -comp zstd -Xcompression-level 1 -processors "$(nproc)" -b 1M
@@ -382,6 +405,15 @@ jobs:
             chmod +x "$appdir_cache/runtime-x86_64"
             du -sh "$appdir_cache" "$appdir_cache/AcoFork.AppDir"
           fi
+          deb_file=$(find "$bundle_root/deb" -maxdepth 1 -type f -name '*.deb' -print -quit)
+          img_file=$(find "$bundle_root/appimage" -maxdepth 1 -type f -name '*.AppImage' -print -quit)
+          test -s "$deb_file" && test -s "$img_file"
+          for artifact in "$deb_file" "$img_file"; do
+            case "$(basename "$artifact")" in
+              *"_${shell_version}_"*) ;;
+              *) echo "Unexpected Linux installer filename for version $shell_version: $artifact" >&2; exit 1 ;;
+            esac
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: AcoFork-Linux-x64
@@ -424,8 +456,12 @@ jobs:
             attempt=$(jq -r .run_attempt "$RUNNER_TEMP/source-run.json")
           fi
           test "$(cat source-receipt.txt)" = "$(git rev-parse HEAD):${PUBLISH_RUN:-$GITHUB_RUN_ID}:$attempt"
+          shell_version=$(jq -er .version shell/src-tauri/tauri.conf.json)
+          [[ "$shell_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
           echo "APP_BUILD_NUMBER=$((1000 + number))" >> "$GITHUB_ENV"
           echo "APP_BUILD_ATTEMPT=$attempt" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$shell_version" >> "$GITHUB_ENV"
+          echo "APP_RELEASE_TAG=app-build-v$shell_version" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: "AcoFork-*"

@@ -1,0 +1,159 @@
+name: Setup private workspace
+description: Checkout afoim/af_preact_spa at a pinned SHA and initialize build number, Node, optional Linux deps, Rust toolchain/cache, frontend bundle, shell deps, and icons.
+inputs:
+  sha:
+    description: Pinned 40-char commit SHA of afoim/af_preact_spa
+    required: true
+  source-token:
+    description: Token with read access to afoim/af_preact_spa
+    required: true
+  github-token:
+    description: Token for downloading workflow artifacts (required when download-frontend is true)
+    required: false
+    default: ""
+  set-build-number:
+    description: Export monotonic APP_BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))
+    required: false
+    default: "true"
+  setup-node:
+    description: Install Node.js 24
+    required: false
+    default: "true"
+  node-cache:
+    description: "npm cache mode: root | shell | none"
+    required: false
+    default: "shell"
+  install-linux-deps:
+    description: Install Linux WebView and AppImage build dependencies via apt
+    required: false
+    default: "false"
+  setup-rust:
+    description: Install stable Rust toolchain
+    required: false
+    default: "false"
+  rust-targets:
+    description: Optional comma-separated Rust target triples
+    required: false
+    default: ""
+  rust-cache-key:
+    description: Optional Swatinem/rust-cache shared-key (enables Rust cache when non-empty)
+    required: false
+    default: ""
+  rust-cache-save-if:
+    description: Whether Swatinem/rust-cache should save cache entries
+    required: false
+    default: "true"
+  download-frontend:
+    description: Wait for and download the app-frontend artifact into shell/bundle
+    required: false
+    default: "false"
+  install-shell-deps:
+    description: Run npm ci --prefix shell and prepare tests/shell/fixtures
+    required: false
+    default: "false"
+  limit-rlib:
+    description: Narrow shell/src-tauri/Cargo.toml crate-type to rlib on desktop runners
+    required: false
+    default: "false"
+  desktop-icons:
+    description: "Desktop icon preparation mode: none | direct | cached"
+    required: false
+    default: "none"
+runs:
+  using: composite
+  steps:
+    - name: Checkout private client source
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        repository: afoim/af_preact_spa
+        ref: ${{ inputs.sha }}
+        token: ${{ inputs.source-token }}
+        persist-credentials: false
+    - name: Set monotonic native build number
+      if: inputs.set-build-number == 'true'
+      shell: bash
+      run: echo "APP_BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+    - name: Setup Node (root npm cache)
+      if: inputs.setup-node == 'true' && inputs.node-cache == 'root'
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: "24"
+        cache: npm
+    - name: Setup Node (shell npm cache)
+      if: inputs.setup-node == 'true' && inputs.node-cache == 'shell'
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: "24"
+        cache: npm
+        cache-dependency-path: shell/package-lock.json
+    - name: Setup Node (no cache)
+      if: inputs.setup-node == 'true' && inputs.node-cache == 'none'
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: "24"
+    - name: Linux WebView dependencies
+      if: inputs.install-linux-deps == 'true'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libfuse2
+    - name: Setup Rust toolchain (with targets)
+      if: inputs.setup-rust == 'true' && inputs.rust-targets != ''
+      uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      with:
+        targets: ${{ inputs.rust-targets }}
+    - name: Setup Rust toolchain
+      if: inputs.setup-rust == 'true' && inputs.rust-targets == ''
+      uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+    - name: Cache Rust build artifacts
+      if: inputs.rust-cache-key != ''
+      uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      with:
+        workspaces: "shell/src-tauri -> target"
+        shared-key: ${{ inputs.rust-cache-key }}
+        save-if: ${{ inputs.rust-cache-save-if }}
+    - name: Wait for and download app-frontend
+      if: inputs.download-frontend == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        mkdir -p shell
+        for i in $(seq 1 90); do
+          rm -rf shell/bundle
+          if gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n app-frontend -D shell/bundle 2>/dev/null; then
+            test -s shell/bundle/index.html && test -s shell/bundle/shell-release.json
+            exit 0
+          fi
+          status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name=="frontend") | "\(.status):\(.conclusion // "")"' 2>/dev/null || true)
+          if [[ "$status" == completed:* && "$status" != completed:success ]]; then
+            echo "frontend failed ($status)" >&2; exit 1
+          fi
+          sleep 2
+        done
+        echo "Timed out waiting for app-frontend" >&2; exit 1
+    - name: Assemble pinned native workspace
+      if: inputs.install-shell-deps == 'true'
+      shell: bash
+      run: |
+        mkdir -p tests/shell/fixtures
+        npm ci --prefix shell --registry=https://registry.npmjs.org --replace-registry-host=always
+    - name: Limit desktop runner build to rlib crate-type
+      if: inputs.limit-rlib == 'true'
+      shell: bash
+      run: sed -i 's/crate-type = \["staticlib", "cdylib", "rlib"\]/crate-type = ["rlib"]/' shell/src-tauri/Cargo.toml
+    - name: Generate desktop icons
+      if: inputs.desktop-icons == 'direct'
+      shell: bash
+      run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
+    - name: Cache generated desktop icons
+      id: icons-cache
+      if: inputs.desktop-icons == 'cached'
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: shell/src-tauri/icons
+        key: icons-v1-${{ hashFiles('public/original-icon-192.png') }}
+    - name: Generate desktop icons on cache miss
+      if: inputs.desktop-icons == 'cached' && steps.icons-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: npm run tauri --prefix shell -- icon ../public/original-icon-192.png
